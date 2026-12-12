@@ -1,0 +1,46 @@
+{
+  "apiVersion": 2,
+  "id": "io.github.teo-nex.canvas-roulette",
+  "name": "Колесо хаоса",
+  "version": "1.2.1",
+  "author": "teo-nex",
+  "icon": "icon.svg",
+  "description": "Рулетка для холста. В аркаде все эффекты внутри карточки. Спавн ×10 перемешивает все терминалы текущего холста в сборке Roulette. Закрытие доступно только для игровых окон.",
+  "platforms": [
+    "canvastty"
+  ],
+  "minHostVersion": "2.0.0",
+  "permissions": [
+    "storage",
+    "sessions:events",
+    "sessions:launch",
+    "sessions:control",
+    "cards:decorate",
+    "external:open",
+    "secrets"
+  ],
+  "services": [
+    {
+      "id": "arena",
+      "title": "Игровые терминалы",
+      "description": "DonationAlerts и аркада. Спавн ×10 ставит ВСЕ терминалы холста в случайную сетку. Подтверждение закрывает только игровые окна. В Корзину уходит только муляж.",
+      "entry": "arena.cjs"
+    }
+  ],
+  "contributions": [
+    {
+      "id": "wheel",
+      "kind": "canvas-app",
+      "title": "Колесо хаоса",
+      "entry": "index.html",
+      "defaultSize": {
+        "width": 864,
+        "height": 576
+      },
+      "minSize": {
+        "width": 354,
+        "height": 394
+      }
+    }
+  ]
+}

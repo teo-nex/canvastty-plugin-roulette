@@ -1,0 +1,324 @@
+--- a/src/main/index.ts
++++ b/src/main/index.ts
+@@ -5,6 +5,7 @@
+ import appManifest from "../../package.json";
+ import { ipcMain } from "electron";
+ import { randomUUID } from "node:crypto";
++import { cpSync, existsSync } from "node:fs";
+ import { dirname, isAbsolute } from "node:path";
+ import { EvenG2Controller } from "./services/companion/EvenG2Controller";
+ import { join } from "node:path";
+@@ -115,7 +116,11 @@
+ // The separate local build keeps even a direct Finder launch on the same disk.
+ const isLocalHomeLab = app.isPackaged && ["CanvasTTY Live Home Lab", "canvastty-live-home-lab"].includes(app.getName());
+ const isLocalV2Lab = app.isPackaged && ["CanvasTTY 2.0 Alpha", "canvastty-v2-alpha"].includes(app.getName());
+-const isLocalLab = isLocalHomeLab || isLocalV2Lab;
++const isRoulette = app.isPackaged && ["CanvasTTY Roulette", "canvastty-roulette"].includes(app.getName());
++const isLocalLab = isLocalHomeLab || isLocalV2Lab || isRoulette;
++if (isRoulette && !process.env.CANVASTTY_USER_DATA_DIR) {
++  process.env.CANVASTTY_USER_DATA_DIR = join(app.getPath("appData"), "CanvasTTY-Roulette-Grid");
++}
+ if (isLocalLab && process.platform === "darwin" && !process.env.CANVASTTY_USER_DATA_DIR) {
+   const appBundle = dirname(dirname(dirname(process.execPath)));
+   // Outside electron-builder's mac-arm64 output: rebuilding must preserve media/timers.
+@@ -267,6 +272,17 @@
+ 
+ const hasSingleInstanceLock = app.requestSingleInstanceLock();
+ if (!hasSingleInstanceLock) app.quit();
++if (isRoulette && hasSingleInstanceLock) {
++  const profile = app.getPath("userData");
++  // Only seed the dedicated empty profile. Never grant native-code trust or overwrite a profile.
++  if (!existsSync(join(profile, "plugins.json")) && !existsSync(join(profile, "settings.json"))
++      && !existsSync(join(profile, "plugins"))) {
++    for (const name of ["plugins", "plugins.json", "settings.json"]) {
++      cpSync(join(process.resourcesPath, "roulette-profile", name), join(profile, name),
++        { recursive: true, force: false, errorOnExist: true });
++    }
++  }
++}
+ 
+ /**
+  * Creates the shell window. Nothing is loaded into it here: startApplication loads
+--- a/src/renderer/src/features/plugins/PluginCanvasCard.tsx
++++ b/src/renderer/src/features/plugins/PluginCanvasCard.tsx
+@@ -40,6 +40,8 @@
+   onBoundsChange(id: string, bounds: SessionBounds): void;
+   onDispose(id: string): void;
+   onOpenLauncher(provider: ProviderId): void;
++  onRouletteSettings?(): void;
++  onRouletteGrid?(required: readonly string[]): Promise<number>;
+   onError(message: string): void;
+   captureCanvasWheelOverWidgets: boolean;
+   onWidgetFocus(): void;
+@@ -82,6 +84,8 @@
+   onBoundsChange,
+   onDispose,
+   onOpenLauncher,
++  onRouletteGrid,
++  onRouletteSettings,
+   onError,
+   captureCanvasWheelOverWidgets,
+   onWidgetFocus,
+@@ -304,6 +308,8 @@
+         onHoverChange={onWidgetHoverChange}
+         canvasInstanceId={instance.id}
+         onOpenLauncher={onOpenLauncher}
++        onRouletteGrid={onRouletteGrid}
++        onRouletteSettings={onRouletteSettings}
+         onError={onError}
+         onMascotDrag={isMascot ? dragMascot : undefined}
+         suspended={!surfaceIsLive(lifecycle)}
+--- a/src/renderer/src/features/plugins/PluginFrame.tsx
++++ b/src/renderer/src/features/plugins/PluginFrame.tsx
+@@ -37,6 +37,8 @@
+   onFocus(): void;
+   onHoverChange(active: boolean): void;
+   onOpenLauncher(provider: ProviderId): void;
++  onRouletteSettings?(): void;
++  onRouletteGrid?(required: readonly string[]): Promise<number>;
+   onError(message: string): void;
+   onMascotDrag?(event: { phase: "start" | "move" | "end"; x: number; y: number; pointerId: number }): void;
+   /**
+@@ -74,6 +76,8 @@
+   onFocus,
+   onHoverChange,
+   onOpenLauncher,
++  onRouletteGrid,
++  onRouletteSettings,
+   onError,
+   onMascotDrag,
+   suspended = false,
+@@ -94,8 +98,11 @@
+   servedPlugin.current = plugin.manifest.id;
+   replies.showing(plugin.manifest.id, entryUrl);
+ 
++  const rouletteGrid = Boolean(onRouletteGrid);
+   const context = useMemo(() => ({
+     apiVersion: 1,
++    rouletteGrid,
++    nativeCodeTrusted: plugin.nativeCodeTrusted,
+     plugin: {
+       id: plugin.manifest.id,
+       name: plugin.manifest.name,
+@@ -109,7 +116,7 @@
+       title: contribution.title
+     },
+     appearance: { locale, palette }
+-  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest]);
++  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest, plugin.nativeCodeTrusted, rouletteGrid]);
+ 
+   useEffect(() => {
+     const receive = (event: MessageEvent): void => {
+@@ -174,7 +181,9 @@
+         sessions,
+         limits,
+         canvasInstanceId,
+-        onOpenLauncher
++        onOpenLauncher,
++        onRouletteGrid,
++        onRouletteSettings
+       });
+       void request.then((value) => {
+         if (!mayReply(frame.current?.contentWindow, servedPlugin.current)) return;
+@@ -203,7 +212,7 @@
+     };
+     window.addEventListener("message", receive);
+     return () => window.removeEventListener("message", receive);
+-  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onMascotDrag, plugin, replies, sessions]);
++  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onRouletteGrid, onRouletteSettings, onMascotDrag, plugin, replies, sessions]);
+ 
+   useEffect(() => {
+     postToFrame(frame.current, { source: "canvastty-host", type: "context", value: context });
+@@ -263,7 +272,9 @@
+   sessions,
+   limits,
+   canvasInstanceId,
+-  onOpenLauncher
++  onOpenLauncher,
++  onRouletteGrid,
++  onRouletteSettings
+ }: {
+   plugin: InstalledPlugin;
+   method: string;
+@@ -273,6 +284,8 @@
+   limits: LimitsSnapshot | null;
+   canvasInstanceId?: string;
+   onOpenLauncher(provider: ProviderId): void;
++  onRouletteSettings?(): void;
++  onRouletteGrid?(required: readonly string[]): Promise<number>;
+ }): Promise<unknown> {
+   const pluginId = plugin.manifest.id;
+   if (method === "host.getContext") return context;
+@@ -407,6 +420,21 @@
+     if (!target) throw new Error("Plugin requested an unknown window contribution.");
+     await window.canvasTTY.plugins.openWindow(pluginId, contributionId, params.reuse === true);
+     return null;
++  }
++  if (method === "canvas.rouletteSettings" && onRouletteSettings && onRouletteGrid && canvasInstanceId
++      && pluginId === "io.github.teo-nex.canvas-roulette") {
++    onRouletteSettings();
++    return null;
++  }
++  if (method === "canvas.rouletteGrid") {
++    requirePermission(plugin, "sessions:control");
++    if (!canvasInstanceId || !onRouletteGrid || !plugin.enabled || !plugin.nativeCodeTrusted
++      || pluginId !== "io.github.teo-nex.canvas-roulette") throw new Error("Сетка недоступна для этой карточки.");
++    const keys = params.required;
++    if (!Array.isArray(keys) || keys.length !== 10 || new Set(keys).size !== 10
++      || keys.some((key) => typeof key !== "string" || key.length > 128)) throw new Error("Ждём десять игровых окон.");
++    // The host chooses the entire terminal set. No window identity or content is returned.
++    return { count: await onRouletteGrid(keys) };
+   }
+   if (method === "canvas.open") {
+     const contributionId = stringParam(params.contributionId, "contributionId");
+--- a/src/renderer/src/features/workspace/WorkspaceCanvas.tsx
++++ b/src/renderer/src/features/workspace/WorkspaceCanvas.tsx
+@@ -972,6 +972,58 @@
+     return { width: bounds?.width ?? 1360, height: bounds?.height ?? 820 };
+   }, []);
+ 
++  const peekTimer = useRef<number | undefined>(undefined);
++  useEffect(() => () => window.clearTimeout(peekTimer.current), []);
++  const rouletteGrid = useCallback(async (required: readonly string[]): Promise<number> => {
++    // sessions.create resolves in main before React always renders the last additions.
++    if (homeEditing || regionMovePreview || groupDragBasis.current || fullscreenSessionId) {
++      throw new Error("Вернись на холст и заверши перетаскивание.");
++    }
++    const { runCanvasAutoSort } = await import("./CanvasAutoSortMenu");
++    if (sessionsRef.current !== sessions) return 0;
++    const selection = new Set(renderedSessions.map((session) => terminalLayerId(session.id)));
++    if (required.some((id) => !selection.has(terminalLayerId(id)))) return 0;
++    let placed: ReadonlyMap<string, SessionBounds> = new Map();
++    runCanvasAutoSort({
++      bounds: boundsByLayer, selection, home: homeBounds, regions: renderedCanvasRegions,
++      sessions, pluginCanvas: renderedPluginCanvas, plugins, snapToGrid: settings.snapToGrid,
++      state: autoSortState, setState: setAutoSortState, onError: onPluginError,
++      commit(next) {
++        if (next.size !== selection.size || [...next.keys()].some((id) => !selection.has(id))) {
++          throw new Error("Состав терминалов изменился.");
++        }
++        placed = next;
++        commitLayerBounds(next);
++      },
++      mark: setAutoSortMarked
++    }, "grid", settings.locale, true);
++    if (!placed.size) throw new Error("Не удалось построить сетку.");
++    setMarqueeSelection(selection);
++    // Briefly show the whole shuffle. User panning/zooming takes precedence over returning.
++    const before = camera.get();
++    const fitted = cameraFittingContent([...placed.values()], canvasViewportSize());
++    if (fitted) {
++      window.clearTimeout(peekTimer.current);
++      commitCamera(fitted);
++      peekTimer.current = window.setTimeout(() => {
++        const now = camera.get();
++        if (now.zoom === fitted.zoom && now.x === fitted.x && now.y === fitted.y) commitCamera(before);
++      }, 3000);
++    }
++    await new Promise<void>((resolve) => window.setTimeout(resolve, 180));
++    const actual = new Map(sessionsRef.current.map((s) => [terminalLayerId(s.id), s]));
++    for (const [id, bounds] of placed) {
++      const session = actual.get(id);
++      if (!session || session.position.x !== bounds.position.x || session.position.y !== bounds.position.y
++        || session.size.width !== bounds.size.width || session.size.height !== bounds.size.height) {
++        throw new Error("Раскладка изменилась во время перемешивания. Проверь холст.");
++      }
++    }
++    return placed.size;
++  }, [autoSortState, boundsByLayer, camera, canvasViewportSize, commitCamera, commitLayerBounds, fullscreenSessionId,
++    homeBounds, homeEditing, onPluginError, plugins, regionMovePreview, renderedCanvasRegions, renderedPluginCanvas,
++    renderedSessions, sessions, settings.locale, settings.snapToGrid]);
++
+   /** Frames the HOME zone and every window; an empty canvas just goes HOME. */
+   const fitCanvas = useCallback((): void => {
+     const fitted = cameraFittingContent([homeBounds, ...allWindowBounds], canvasViewportSize());
+@@ -1364,6 +1416,10 @@
+                 }}
+                 onBoundsChange={onPluginCanvasBoundsChange}
+                 onDispose={onDisposePluginCanvas}
++                onRouletteSettings={() => onOpenSettings({ section: "plugins", label: "pluginNativeCode" })}
++                onRouletteGrid={instance.pluginId === "io.github.teo-nex.canvas-roulette" && instance.contributionId === "wheel"
++                  && ["https://github.com/__local__/canvas-roulette.git", "https://github.com/teo-nex/canvas-roulette.git"].includes(plugin.sourceUrl)
++                  ? rouletteGrid : undefined}
+                 onOpenLauncher={(provider) => launchAt(provider)}
+                 onError={onPluginError}
+                 captureCanvasWheelOverWidgets={routeWidgetWheelToCanvas || widgetFocus.id !== pluginCanvasWidgetId(instance.id)}
+--- a/src/renderer/src/features/workspace/CanvasAutoSortMenu.tsx
++++ b/src/renderer/src/features/workspace/CanvasAutoSortMenu.tsx
+@@ -42,11 +42,12 @@
+  * Sort by `mode` and remember the step for undo; the criterion is kept only once a sort happened.
+  * A sort that moves nothing (the layout already follows the criterion) keeps the earlier undo step.
+  */
+-export function runCanvasAutoSort(host: CanvasAutoSortHost, mode: CanvasAutoSortMode, locale: LocaleId): void {
++export function runCanvasAutoSort(host: CanvasAutoSortHost, mode: CanvasAutoSortMode, locale: LocaleId, shuffleGrid = false): void {
+   const ids = canvasAutoSortIds(host);
+   const plan = planCanvasAutoSort(ids, host.bounds, host.sessions, terminalLayerId, mode, {
+     avoid: [host.home, ...host.regions],
+     snapToGrid: host.snapToGrid,
++    shuffleGrid,
+     within: host.region
+   });
+   if (!plan) {
+--- a/src/renderer/src/features/workspace/canvasAutoSort.ts
++++ b/src/renderer/src/features/workspace/canvasAutoSort.ts
+@@ -37,6 +37,8 @@
+   /** Fixed areas the block may not cover, e.g. HOME and canvas regions. */
+   avoid?: readonly SessionBounds[];
+   snapToGrid?: boolean;
++  /** Opt-in only for the roulette. Ordinary Tools -> Grid remains deterministic. */
++  shuffleGrid?: boolean;
+   /** For a region plan: the region the arrangement must fit into (see `placeInRegion`). */
+   within?: SessionBounds;
+ }
+@@ -79,7 +81,7 @@
+   const snapToGrid = options.snapToGrid === true;
+   const region = options.within;
+   let after: Map<string, SessionBounds> | null = null;
+-  if (!region) after = arrangeCanvasAutoSort(items, mode, { avoid: obstacles, snapToGrid });
++  if (!region) after = arrangeCanvasAutoSort(items, mode, { avoid: obstacles, snapToGrid, shuffleGrid: options.shuffleGrid });
+   else {
+     for (const columns of regionShapes(items, mode)) {
+       after = placeInRegion(arrangeWith(items, mode, [], snapToGrid, columns), region, obstacles, snapToGrid);
+@@ -184,7 +186,7 @@
+   mode: CanvasAutoSortMode,
+   options: CanvasAutoSortOptions = {}
+ ): Map<string, SessionBounds> {
+-  return arrangeWith(items, mode, options.avoid ?? [], options.snapToGrid === true, nearSquare);
++  return arrangeWith(items, mode, options.avoid ?? [], options.snapToGrid === true, nearSquare, options.shuffleGrid);
+ }
+ 
+ function arrangeWith(
+@@ -192,11 +194,14 @@
+   mode: CanvasAutoSortMode,
+   avoid: readonly SessionBounds[],
+   snap: boolean,
+-  columns: Columns
++  columns: Columns,
++  shuffleGrid = false
+ ): Map<string, SessionBounds> {
+   if (items.length === 0) return new Map();
+   const step: Step = (edge, gap = GAP) => (snap ? Math.ceil((edge + gap) / GRID) * GRID : edge + gap);
+-  const local = arrangeAt(items, mode, step, columns);
++  const local = shuffleGrid && mode === "grid"
++    ? arrangeGrid(rouletteOrder(items), 0, step, columns)
++    : arrangeAt(items, mode, step, columns);
+   const extent = boundingBox([...local.values()]).size;
+   const current = boundingBox(items.map((item) => item.bounds)).position;
+   const start = snap
+@@ -227,6 +232,16 @@
+   const right = sweep("x");
+   const down = sweep("y");
+   return down.y - start.y < right.x - start.x ? down : right;
++}
++
++/** Sattolo cycle: no terminal retains its previous row-major rank, even on an already sorted grid. */
++function rouletteOrder(items: readonly CanvasAutoSortItem[]): CanvasAutoSortItem[] {
++  const ordered = [...items].sort(readingOrder);
++  for (let i = ordered.length - 1; i > 0; i--) {
++    const j = Math.floor(Math.random() * i);
++    [ordered[i], ordered[j]] = [ordered[j]!, ordered[i]!];
++  }
++  return ordered;
+ }
+ 
+ function arrangeAt(items: readonly CanvasAutoSortItem[], mode: CanvasAutoSortMode, step: Step, columns: Columns): Map<string, SessionBounds> {

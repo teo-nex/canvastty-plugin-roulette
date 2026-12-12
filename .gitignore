@@ -1,0 +1,14 @@
+.DS_Store
+*.app
+*.zip
+SHA256SUMS.txt
+checks/
+*.log
+node_modules/
+__pycache__/
+.venv/
+.env
+.env.*
+roulette-profile/
+Играть в CanvasTTY.command
+Установить в основной профиль.command
