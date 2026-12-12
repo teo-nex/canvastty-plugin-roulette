@@ -1,14 +1,18 @@
 --- a/src/main/index.ts
 +++ b/src/main/index.ts
-@@ -5,6 +5,7 @@
+@@ -3,8 +3,10 @@
+ import "./stdio";
+ import appIcon from "../../build/icon.png?asset";
  import appManifest from "../../package.json";
- import { ipcMain } from "electron";
+-import { ipcMain } from "electron";
++import { ipcMain, shell } from "electron";
++import { rouletteProject } from "./services/RouletteProject";
  import { randomUUID } from "node:crypto";
 +import { cpSync, existsSync } from "node:fs";
  import { dirname, isAbsolute } from "node:path";
  import { EvenG2Controller } from "./services/companion/EvenG2Controller";
  import { join } from "node:path";
-@@ -115,7 +116,11 @@
+@@ -115,7 +117,11 @@
  // The separate local build keeps even a direct Finder launch on the same disk.
  const isLocalHomeLab = app.isPackaged && ["CanvasTTY Live Home Lab", "canvastty-live-home-lab"].includes(app.getName());
  const isLocalV2Lab = app.isPackaged && ["CanvasTTY 2.0 Alpha", "canvastty-v2-alpha"].includes(app.getName());
@@ -21,8 +25,8 @@
  if (isLocalLab && process.platform === "darwin" && !process.env.CANVASTTY_USER_DATA_DIR) {
    const appBundle = dirname(dirname(dirname(process.execPath)));
    // Outside electron-builder's mac-arm64 output: rebuilding must preserve media/timers.
-@@ -267,6 +272,17 @@
- 
+@@ -267,6 +273,17 @@
+
  const hasSingleInstanceLock = app.requestSingleInstanceLock();
  if (!hasSingleInstanceLock) app.quit();
 +if (isRoulette && hasSingleInstanceLock) {
@@ -36,9 +40,66 @@
 +    }
 +  }
 +}
- 
+
  /**
   * Creates the shell window. Nothing is loaded into it here: startApplication loads
+@@ -461,6 +478,22 @@
+   });
+   // Trusted plugin services run as separate processes, started the way plugin hooks are.
+   // Services start only once the host APIs they may call on initialize exist (hostReady below).
++  const wheelId="io.github.teo-nex.canvas-roulette";
++  const wheelTrusted=(id:string)=>isRoulette && id===wheelId && !!pluginManager?.list().some(p=>
++    p.manifest.id===id && p.enabled && p.nativeCodeTrusted && ["https://github.com/__local__/canvas-roulette.git",
++      "https://github.com/teo-nex/canvas-roulette.git"].includes(p.sourceUrl));
++  const project=rouletteProject({
++    protectedPaths:[app.getPath("home"),app.getPath("downloads"),app.getPath("documents"),app.getPath("desktop"),
++      app.getPath("userData"),app.getPath("appData"),app.getPath("temp"),app.getPath("exe")],
++    choose:async()=> {
++      const r=await dialog.showOpenDialog({title:"Папка для сектора «Корзина»",properties:["openDirectory","dontAddToRecent"]});
++      return r.canceled?undefined:r.filePaths[0];
++    },
++    approve:async path=>(await dialog.showMessageBox({type:"warning",buttons:["Отмена","Разрешить один раз"],
++      defaultId:0,cancelId:0,message:"Перенести этот проект в Корзину при выпадении сектора?",
++      detail:path+"\n\nСработает без дополнительного вопроса, в том числе от доната. Разрешение действует один час или до выхода из игры."})).response===1,
++    trash:async path=>shell.trashItem(path)
++  });
+   pluginServices = new PluginServiceSupervisor({
+     waitForHost: true,
+     command: process.execPath,
+@@ -478,7 +511,12 @@
+         if (!pluginSecretsService) throw new Error("Plugin secrets are not ready yet.");
+         return pluginSecretsService.get(pluginId, key);
+       },
+-      sessions: (pluginId, serviceId, method, params, permissions) => pluginSessions?.handle(pluginId, serviceId, method, params, permissions),
++      sessions: (pluginId, serviceId, method, params, permissions) => {
++        if(method==="sessions.rouletteProject" && serviceId==="arena" && wheelTrusted(pluginId) && permissions.includes("sessions:control")){
++          return project(String((params as {operation?:unknown})?.operation));
++        }
++        return pluginSessions?.handle(pluginId, serviceId, method, params, permissions);
++      },
+       limits: async () => {
+         // A service may ask while startup still runs; it gets the same answer a surface gets before its first snapshot.
+         if (!limitsService) return { state: "loading", snapshot: null };
+@@ -488,7 +526,10 @@
+         if (!pluginCards) throw new Error("Cards are not ready yet.");
+         return pluginCards.setBadge(pluginId, params);
+       },
+-      stopped: (pluginId, serviceId) => pluginSessions?.serviceStopped(pluginId, serviceId)
++      stopped: (pluginId, serviceId) => {
++        if(pluginId===wheelId)void project("clear");
++        pluginSessions?.serviceStopped(pluginId, serviceId);
++      }
+     }
+   });
+   // Base protection runs first; then trusted plugin decision services (EP-5).
+@@ -756,6 +797,7 @@
+
+   // Plugin services see card events and control only the cards they start (EP-4).
+   const sessionsForPlugins = new PluginSessions({
++    rouletteTrusted: wheelTrusted,
+     terminals: terminalManager,
+     notify: (pluginId, serviceId, method, params) => pluginServices!.notify(pluginId, serviceId, method, params)
+   });
 --- a/src/renderer/src/features/plugins/PluginCanvasCard.tsx
 +++ b/src/renderer/src/features/plugins/PluginCanvasCard.tsx
 @@ -40,6 +40,8 @@
@@ -88,28 +149,29 @@
    onError,
    onMascotDrag,
    suspended = false,
-@@ -94,8 +98,11 @@
+@@ -94,8 +98,12 @@
    servedPlugin.current = plugin.manifest.id;
    replies.showing(plugin.manifest.id, entryUrl);
- 
+
 +  const rouletteGrid = Boolean(onRouletteGrid);
    const context = useMemo(() => ({
      apiVersion: 1,
 +    rouletteGrid,
++    rouletteV2: rouletteGrid,
 +    nativeCodeTrusted: plugin.nativeCodeTrusted,
      plugin: {
        id: plugin.manifest.id,
        name: plugin.manifest.name,
-@@ -109,7 +116,7 @@
+@@ -109,7 +117,7 @@
        title: contribution.title
      },
      appearance: { locale, palette }
 -  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest]);
 +  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest, plugin.nativeCodeTrusted, rouletteGrid]);
- 
+
    useEffect(() => {
      const receive = (event: MessageEvent): void => {
-@@ -174,7 +181,9 @@
+@@ -174,7 +182,9 @@
          sessions,
          limits,
          canvasInstanceId,
@@ -120,16 +182,16 @@
        });
        void request.then((value) => {
          if (!mayReply(frame.current?.contentWindow, servedPlugin.current)) return;
-@@ -203,7 +212,7 @@
+@@ -203,7 +213,7 @@
      };
      window.addEventListener("message", receive);
      return () => window.removeEventListener("message", receive);
 -  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onMascotDrag, plugin, replies, sessions]);
 +  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onRouletteGrid, onRouletteSettings, onMascotDrag, plugin, replies, sessions]);
- 
+
    useEffect(() => {
      postToFrame(frame.current, { source: "canvastty-host", type: "context", value: context });
-@@ -263,7 +272,9 @@
+@@ -263,7 +273,9 @@
    sessions,
    limits,
    canvasInstanceId,
@@ -140,7 +202,7 @@
  }: {
    plugin: InstalledPlugin;
    method: string;
-@@ -273,6 +284,8 @@
+@@ -273,6 +285,8 @@
    limits: LimitsSnapshot | null;
    canvasInstanceId?: string;
    onOpenLauncher(provider: ProviderId): void;
@@ -149,7 +211,7 @@
  }): Promise<unknown> {
    const pluginId = plugin.manifest.id;
    if (method === "host.getContext") return context;
-@@ -407,6 +420,21 @@
+@@ -407,6 +421,21 @@
      if (!target) throw new Error("Plugin requested an unknown window contribution.");
      await window.canvasTTY.plugins.openWindow(pluginId, contributionId, params.reuse === true);
      return null;
@@ -164,8 +226,8 @@
 +    if (!canvasInstanceId || !onRouletteGrid || !plugin.enabled || !plugin.nativeCodeTrusted
 +      || pluginId !== "io.github.teo-nex.canvas-roulette") throw new Error("Сетка недоступна для этой карточки.");
 +    const keys = params.required;
-+    if (!Array.isArray(keys) || keys.length !== 10 || new Set(keys).size !== 10
-+      || keys.some((key) => typeof key !== "string" || key.length > 128)) throw new Error("Ждём десять игровых окон.");
++    if (!Array.isArray(keys) || keys.length < 1 || keys.length > 128 || new Set(keys).size !== keys.length
++      || keys.some((key) => typeof key !== "string" || key.length > 128)) throw new Error("Ждём игровые окна.");
 +    // The host chooses the entire terminal set. No window identity or content is returned.
 +    return { count: await onRouletteGrid(keys) };
    }
@@ -176,7 +238,7 @@
 @@ -972,6 +972,58 @@
      return { width: bounds?.width ?? 1360, height: bounds?.height ?? 820 };
    }, []);
- 
+
 +  const peekTimer = useRef<number | undefined>(undefined);
 +  useEffect(() => () => window.clearTimeout(peekTimer.current), []);
 +  const rouletteGrid = useCallback(async (required: readonly string[]): Promise<number> => {
@@ -286,7 +348,7 @@
 -  return arrangeWith(items, mode, options.avoid ?? [], options.snapToGrid === true, nearSquare);
 +  return arrangeWith(items, mode, options.avoid ?? [], options.snapToGrid === true, nearSquare, options.shuffleGrid);
  }
- 
+
  function arrangeWith(
 @@ -192,11 +194,14 @@
    mode: CanvasAutoSortMode,
@@ -320,5 +382,89 @@
 +  }
 +  return ordered;
  }
- 
+
  function arrangeAt(items: readonly CanvasAutoSortItem[], mode: CanvasAutoSortMode, step: Step, columns: Columns): Map<string, SessionBounds> {
+--- a/src/main/services/PluginSessions.ts
++++ b/src/main/services/PluginSessions.ts
+@@ -68,6 +68,7 @@
+ }
+
+ export interface PluginSessionsDependencies {
++  rouletteTrusted?(id:string):boolean;
+   terminals: TerminalPort;
+   /** Sends a notification to a running service; false when it is not running. */
+   notify(pluginId: string, serviceId: string, method: "canvastty.sessions.event", params: PluginSessionEvent): boolean;
+@@ -237,7 +238,8 @@
+
+   private create(pluginId: string, values: Record<string, unknown>): { sessionId: string } {
+     const owned = this.deps.terminals.listMetadata().filter((metadata) => this.owner(metadata.id) === pluginId).length;
+-    if (owned >= MAX_OWNED_PER_PLUGIN) throw new Error(`A plugin can run at most ${MAX_OWNED_PER_PLUGIN} cards of its own.`);
++    const limit=this.deps.rouletteTrusted?.(pluginId)?128:MAX_OWNED_PER_PLUGIN;
++    if (owned >= limit) throw new Error(`A plugin can run at most ${limit} cards of its own.`);
+     if (typeof values.provider !== "string" || typeof values.cwd !== "string") throw new Error("provider and cwd are required.");
+     const profile = values.profile === undefined ? "normal" : values.profile;
+     if (!isLaunchProfile(profile)) throw new Error(`profile must be one of: ${LAUNCH_PROFILES.join(", ")}.`);
+--- /dev/null
++++ b/src/main/services/RouletteProject.ts
+@@ -0,0 +1,61 @@
++import { basename, dirname, relative, isAbsolute, sep, parse, resolve } from "node:path";
++import { lstat, realpath } from "node:fs/promises";
++
++interface ProjectUI {
++  choose(): Promise<string | undefined>;
++  approve(path:string): Promise<boolean>;
++  trash(path:string): Promise<void>;
++  protectedPaths: string[];
++}
++
++function contains(root:string, child:string):boolean {
++  const part=relative(root,child);
++  return !isAbsolute(part) && part!==".." && !part.startsWith(".."+sep);
++}
++
++// Only the native folder picker supplies a path. A round receives one attempt, never a permanent grant.
++export function rouletteProject(ui:ProjectUI) {
++  let target: {path:string; dev:bigint; ino:bigint; until:number} | undefined;
++  let revision=0, choosing=false, message="";
++  const clear=()=>{revision++;target=undefined;choosing=false;message="";};
++  const status=()=>{
++    if(target && Date.now()>=target.until)clear();
++    return {choosing,message,name:target?basename(target.path):""};
++  };
++  async function identity(path:string){
++    const stat=await lstat(path,{bigint:true});
++    const canonical=await realpath(path);
++    if(!stat.isDirectory() || stat.isSymbolicLink() || relative(canonical,resolve(path))!==""
++        || dirname(path)===parse(path).root || !stat.ino
++        || ui.protectedPaths.some(p=>contains(canonical,p))){
++      throw Error("Выберите отдельную папку проекта, без ссылок и системных каталогов.");
++    }
++    return {path:canonical,dev:stat.dev,ino:stat.ino};
++  }
++  async function choose(ticket:number){
++    try{
++      const path=await ui.choose();
++      if(!path || ticket!==revision)return;
++      const folder=await identity(path);
++      if(ticket!==revision || !await ui.approve(folder.path) || ticket!==revision)return;
++      target={...folder,until:Date.now()+3600000};
++    }catch{if(ticket===revision)message="Не удалось выбрать папку. Проверьте путь и права.";}
++    finally{if(ticket===revision)choosing=false;}
++  }
++  return async(operation:string)=>{
++    if(operation==="clear")clear();
++    if(operation==="choose" && !choosing){clear();choosing=true;void choose(revision);}
++    if(operation==="consume"){
++      status();
++      if(choosing)throw Error("Завершите выбор папки.");
++      if(!target)return {moved:false};
++      const folder=target;
++      clear();
++      const current=await identity(folder.path);
++      if(current.ino!==folder.ino||current.dev!==folder.dev)throw Error("Папка изменилась. Выберите проект заново.");
++      await ui.trash(folder.path);
++      return {moved:true};
++    }
++    return status();
++  };
++}

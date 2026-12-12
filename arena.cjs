@@ -1,11 +1,10 @@
 'use strict';
 // CanvasTTY v2 service. The UI cannot supply a path, shell input or a provider.
-const {randomInt,randomUUID} = require('node:crypto');
+const {randomInt,randomUUID,randomBytes} = require('node:crypto');
 const fs=require('node:fs/promises');
 const {join}=require('node:path');
 const {promisify}=require('node:util');
 const execFile=promisify(require('node:child_process').execFile);
-const choice=items=>items[randomInt(items.length)];
 function shuffled(items) {
   const values=items.slice();
   for(let i=values.length-1;i>0;i--) {
@@ -14,27 +13,40 @@ function shuffled(items) {
   }
   return values;
 }
-const numbers=Array.from({length:10},(_,i)=>String(i+1).padStart(2,'0'));
-const names=['Баг','Бот','Краб','Лаг','Гусь','Кот','Кэш','Кек','Лут','Пинг'];
-
+const rules=require('./game.js');
+const os=require('node:os');
+const song=join(os.homedir(),'.canvas-roulette','jackpot.mp3');
+async function music(){
+  try{
+    const stat=await fs.lstat(song);
+    if(!stat.isFile()||stat.size>600000)return '';
+    return (await fs.readFile(song)).toString('base64');
+  }catch{return '';}
+}
 async function trashProp(dataDir) {
-  if(process.platform!=='darwin') return 'Корзина доступна на Mac. Муляж остался виртуальным.';
-  // A new prop every time. Never accept or reuse a filesystem target.
-  const path=await fs.mkdtemp(join(dataDir,'final_final_v7-'));
-  await fs.writeFile(join(path,'README.txt'),'Это реквизит «Колеса хаоса». Здесь никогда не было кода проекта.\n',{flag:'wx'});
-  await execFile('/usr/bin/trash',[path],{timeout:4000});
-  return 'В Корзину macOS улетел только что созданный муляж final_final_v7.';
+  const file=await fs.mkdtemp(join(dataDir,'final_final_v7-'));
+  await fs.writeFile(join(file,'README.txt'),'Это реквизит «Колеса хаоса». Здесь никогда не было кода проекта.\n',{flag:'wx'});
+  const opts={timeout:4500,windowsHide:true};
+  if(process.platform==='darwin')await execFile('/usr/bin/trash',[file],opts);
+  else if(process.platform==='win32'){
+    const ps=join(process.env.SystemRoot||'C:\\Windows','System32','WindowsPowerShell','v1.0','powershell.exe');
+    await execFile(ps,['-NoProfile','-NonInteractive','-Command',
+      "$ErrorActionPreference='Stop'; Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::DeleteDirectory($env:WHEEL_PROP, 'OnlyErrorDialogs', 'SendToRecycleBin')"],
+      {...opts,env:{...process.env,WHEEL_PROP:file}});
+  }else await execFile('gio',['trash','--',file],opts);
+  return 'В Корзину отправлен муляж final_final_v7.';
 }
 
 // A terminal opened from the live card can ask that card for exactly one effect.
-// One private, short-lived Unix socket per launch. No shell text, paths or session data from the PTY.
+// One Unix socket or Windows named pipe per launch. No shell text, paths or session data from the PTY.
 function gridLink(emit) {
   let pending;
   async function launch() {
-    const dir=await fs.mkdtemp('/tmp/ct-wheel-');
-    const file=join(dir,'grid.sock');
+    const dir=process.platform==='win32'?'':await fs.mkdtemp('/tmp/ct-wheel-');
+    const endpoint=dir?join(dir,'grid.sock'):'ctwheel-'+randomBytes(16).toString('hex');
+    const file=dir?endpoint:'\\\\.\\pipe\\'+endpoint;
     const server=require('node:net').createServer({pauseOnConnect:true});
-    const clean=()=>fs.rmdir(dir).catch(()=>{});
+    const clean=()=>dir&&fs.rmdir(dir).catch(()=>{});
     server.on('close',clean);
     try {
       await new Promise((ok,no)=>{server.once('error',no);server.listen(file,ok);});
@@ -48,22 +60,22 @@ function gridLink(emit) {
         if(pending?.client===client){clearTimeout(pending.timer);pending=undefined;}
       });
       client.on('data',data=>{
-        if(data.length!==1||data[0]!==71||pending){client.write('0\n');return;}
+        if(data.length!==1||![71,72,67,75].includes(data[0])||pending){client.write('0\n');return;}
         const round=randomUUID();
         const timer=setTimeout(()=>{if(pending?.round===round){pending=undefined;client.write('0\n');}},18000);
         pending={round,client,timer,claimed:false};
-        emit(round);
+        emit(round,{action:[67,75].includes(data[0])?'clone':'ten',doubled:[72,75].includes(data[0])});
       });
       client.resume();
     });
-    return file;
+    return endpoint;
   }
   function handle(method,p){
     if(!pending || pending.round!==p?.round)return false;
     if(method==='grid.claim'&&!pending.claimed){pending.claimed=true;return true;}
     if(method==='grid.done'&&pending.claimed) {
       clearTimeout(pending.timer);
-      pending.client.write((Number.isInteger(p.count)&&p.count>=10?p.count:0)+'\n');
+      pending.client.write((Number.isInteger(p.count)&&p.count>0?p.count:0)+'\n');
       pending=undefined;
       return true;
     }
@@ -74,7 +86,7 @@ function gridLink(emit) {
 
 function arena(dataDir,call,trash=trashProp,link) {
   const field=join(dataDir,'arena');
-  let busy=false, shield=false;
+  let busy=false, shield=false,charges=0,boost=false;
   const badges=new Map(), tickets=new Map();
   async function list() {
     const {sessions}=await call('sessions.list',{ownedOnly:true});
@@ -83,19 +95,38 @@ function arena(dataDir,call,trash=trashProp,link) {
     return rows;
   }
   const label=s=>s.title.slice(0,55);
-  const number=s=>s.title.match(/· (\d\d)$/)?.[1] || '??';
+  const number=s=>s.title.match(/· (\d+)$/)?.[1] || s.title.slice(0,6);
   const info=(rows,text='',extra={})=>({
-    players:rows.map(s=>({label:badges.get(s.id) || number(s),title:label(s),key:s.id})),shield,text,...extra
+    players:rows.map(s=>({label:badges.get(s.id) || number(s),title:label(s),key:s.id})),shield,charges,boost,text,...extra
   });
-  async function fill(rows,count) {
-    if(count<=0)return;
+  async function create(rows,titles) {
+    if(!titles.length)return [];
     await fs.mkdir(field,{recursive:true});
-    const used=new Set(rows.map(number));
-    for (const n of shuffled(numbers.filter(n=>!used.has(n))).slice(0,Math.min(count,10-rows.length))) {
-      const title='Хаос · '+n;
+    const created=[];
+    for(const title of titles) {
       const {sessionId:id}=await call('sessions.create',{provider:'terminal',profile:'normal',cwd:field,title});
-      rows.push({id,title});
+      const row={id,title};rows.push(row);created.push(row);
     }
+    return created;
+  }
+  async function fill(rows,count) {
+    const taken=new Set(rows.map(number)),titles=[];
+    for(let i=1;rows.length+titles.length<count;i++){
+      const n=String(i).padStart(2,'0');
+      if(!taken.has(n))titles.push('Хаос · '+n);
+    }
+    return create(rows,shuffled(titles));
+  }
+  async function knock(rows,amount,first) {
+    const candidates=shuffled(rows);
+    if(first)candidates.sort((a,b)=>Number(b.id===first)-Number(a.id===first));
+    const removed=[];
+    for(const item of candidates.slice(0,amount)){
+      const answer=await call('sessions.stop',{sessionId:item.id});
+      if(!answer?.stopped)throw Error('CanvasTTY не подтвердил закрытие игрового окна.');
+      removed.push(label(item));badges.delete(item.id);rows.splice(rows.indexOf(item),1);
+    }
+    return removed.length?'Вылетели: '+removed.join(', ')+'.':'Пустая арена. Никто не вылетел!';
   }
   async function tag(s,text,tone='info') {
     await call('cards.setBadge',{sessionId:s.id,badge:{text,tone}});
@@ -109,13 +140,16 @@ function arena(dataDir,call,trash=trashProp,link) {
     return {ticket:key,title:label(s)};
   }
   async function handle(method,p) {
+    if(['project.choose','project.status','project.clear'].includes(method)){
+      return call('sessions.rouletteProject',{operation:method.slice(8)});
+    }
     if(method==='terminal') {
-      if(process.platform==='win32')throw new Error('В Windows открой terminal.cjs через Node.js вручную.');
+
       const {sessions}=await call('sessions.list',{ownedOnly:true});
       if(sessions.some(s=>s.owned && s.cwd===__dirname && s.provider==='terminal' && s.exitCode==null))
         throw new Error('Игровой терминал уже открыт. В нём можно повторить node ./terminal.cjs');
       const endpoint=p.grid===true && link?await link.launch():'';
-      if(endpoint&&!/^\/tmp\/ct-wheel-[a-zA-Z0-9]{6}\/grid\.sock$/.test(endpoint))throw Error('Ошибка запуска игровой сетки.');
+      if(endpoint&&!/^\/tmp\/ct-wheel-[a-zA-Z0-9]{6}\/grid\.sock$/.test(endpoint)&&!/^ctwheel-[a-f0-9]{32}$/.test(endpoint))throw Error('Ошибка запуска игровой сетки.');
       const {sessionId}=await call('sessions.create',{provider:'terminal',profile:'normal',cwd:__dirname,title:'Колесо хаоса · Аркада'});
       // Only a service-generated socket path can accompany the fixed command.
       const reply=await call('sessions.send',{sessionId,text:'node ./terminal.cjs'+(endpoint?' --grid '+endpoint:''),submit:true});
@@ -124,6 +158,10 @@ function arena(dataDir,call,trash=trashProp,link) {
     }
     const rows=await list();
     if(method==='status')return info(rows);
+    if(method==='duel'){
+      if(!shield)await fill(rows,2);
+      return info(rows);
+    }
     if(method==='select'){
       const player=rows.find(s=>s.id===p.key);
       if(!player)throw new Error('Игрок уже выбыл.');
@@ -139,46 +177,73 @@ function arena(dataDir,call,trash=trashProp,link) {
       return info(rows.filter(v=>v.id!==s.id),'«'+label(s)+'» выбывает.');
     }
     if(method!=='play')throw new Error('Нет такого действия.');
-    let text='';
-    switch(p.action) {
-      case 'ten':
-        await fill(rows,10);
-        for(const [i,s] of shuffled(rows).entries())await tag(s,numbers[i]);
-        text='Десять игровых окон готовы к общей сетке.';
-        break;
-      case 'clone': {
-        const before=rows.length;
-        await fill(rows,2);
-        text=before===10?'Аншлаг! Уже десять окон.':'Новых терминалов — '+(rows.length-before)+'.';
-        break;
+    const result=rules.resolve({shield,charges,boost:boost||!!p.doubled},p.action,p.wins);
+    const {times,blocked,losses}=result;
+    let {text}=result;
+    let required=[];
+    const extra={blocked,times};
+    if(blocked){
+      ({shield,charges,boost}=result);
+      return info(rows,text,extra);
+    }
+    if(p.action==='clone'||p.action==='ten'){
+      const {sessions}=await call('sessions.list',{ownedOnly:false});
+      const cap=p.capacity===rules.capacity?rules.capacity:16;
+      const owned=sessions.filter(s=>s.owned).length;
+      const total=p.action==='clone'?sessions.length*times:Math.max(0,10*times-rows.length);
+      if(owned+total>cap)throw Error('Для всех копий не хватит места. Лимит игровых терминалов — '+cap+'.');
+      if(p.action==='clone'){
+        if(!total){
+          ({shield,charges,boost}=result);
+          return info(rows,'Нет открытых терминалов для копирования.',extra);
+        }
+        const titles=sessions.map(s=>String(s.title||'Терминал').slice(0,80));
+        const copies=await create(rows,Array.from({length:times},()=>titles).flat());
+        required=copies.map(s=>s.id);
+        text='Одноимённых копий: '+copies.length+'.';
+      }else{
+        await fill(rows,10*times);
+        for(const [i,s] of shuffled(rows).entries())await tag(s,String(i+1).padStart(2,'0'));
+        required=rows.map(s=>s.id);
+        text='Игровых окон: '+rows.length+'.';
       }
-      case 'ko':
-        if(shield){shield=false;text='Щит принял удар. Все на месте.';break;}
-        if(!rows.length){text='Пустая арена. Никто не вылетел!';break;}
-        return info(rows,'Кому-то не повезло…',{target:ticket(choice(rows))});
-      case 'trash': text=await trash(dataDir);break;
-      case 'shield':shield=true;text='Защита от следующего нокаута.';break;
+      extra.required=required;
+    }
+    ({shield,charges,boost}=result);
+    if(p.action==='duel'){
+      const opponents=rows.filter(s=>p.pair?.includes(s.id));
+      for(const row of opponents) {
+        const winner=(p.pair[0]===row.id)===p.wins.at(-1);
+        await tag(row,winner?'MVP':'Ой!',winner?'warn':'error');
+      }
+    }
+    if(losses)text+=await knock(rows,losses,p.action==='duel'?p.pair?.[0]:null);
+    switch(p.action){
+      case 'trash': {
+        const notes=[];
+        for(let i=0;i<times;i++){
+          const outcome=p.projectHost?await call('sessions.rouletteProject',{operation:'consume'}):null;
+          notes.push(outcome?.moved?'Выбранная папка отправлена в Корзину.':await trash(dataDir));
+        }
+        text=notes.join(' ');break;
+      }
       case 'masks': {
         if(!rows.length)await fill(rows,2);
-        const roles=shuffled(names);
-        for(const [i,s] of rows.entries())await tag(s,roles[i]);
+        for(let n=0;n<times;n++){
+          const order=shuffled(rules.names);
+          for(const [i,s] of rows.entries())await tag(s,rules.nickname(i,order));
+        }
         text='Окна получили новые прозвища.';break;
       }
       case 'jackpot':
         if(!rows.length)await fill(rows,2);
-        for(const s of rows)await tag(s,'♛ '+number(s),'warn');
-        shield=true;text='Всем по короне! Бонусом — щит.';break;
-      case 'duel': {
-        await fill(rows,2-rows.length);
-        const [win,lose]=shuffled(rows);
-        await tag(win,'MVP','warn');await tag(lose,'Ой!','error');
-        text=label(win)+' побеждает «'+label(lose)+'»!';break;
-      }
-      default: throw new Error('Нет такого сектора.');
+        for(const s of rows)await tag(s,'♛ '+number(s).slice(0,4),'warn');
+        break;
     }
-    return info(rows,text);
+    return info(rows,text,extra);
   }
   return async(method,p={})=>{
+    if(method==='music')return music();
     if(busy)throw new Error('Дождись завершения раунда.');
     busy=true;
     try{return await handle(method,p);} finally{busy=false;}
@@ -389,7 +454,7 @@ if(require.main===module) {
     try{msg=JSON.parse(line);}catch{return;}
     const {method,id,params}=msg;
     if(method==='canvastty.initialize'){
-      const link=gridLink(round=>send({method:'event',params:{event:'grid',data:{round}}}));
+      const link=gridLink((round,info)=>send({method:'event',params:{event:'grid',data:{round,...info}}}));
       const game=arena(params.dataDir,call,trashProp,link),da=donations(call);
       handle=(method,p)=>method.startsWith('grid.')?link.handle(method,p):method.startsWith('da.')?da(method,p):game(method,p);return;}
     if(method==='canvastty.shutdown')process.exit(0);

@@ -82,7 +82,7 @@ window.Effects=(()=>{
         text(t>.48?'♛':'VS',t>.48?-84:0,-109,80,sun);
         break;
       case 'clone':
-        for(const side of [-1,1])pose(side*98*ease((t-.15)*3),side*31*Math.sin(t*7),side*.17,k*1.35,()=>shell('+1',mint));
+        for(const side of [-1,1])pose(side*98*ease((t-.15)*3),side*31*Math.sin(t*7),side*.17,k*1.35,()=>shell('A',mint));
         break;
       case 'ten':case 'masks':
         for(let i=0;i<10;i++){
@@ -99,8 +99,8 @@ window.Effects=(()=>{
         });
         break;
       case 'bugs':
-        for(let i=0;i<7;i++){
-          const a=i*6.28/7+t*2,r=155*(.7+Math.sin(7*t+i)*.3);
+        for(let i=0;i<6;i++){
+          const a=i*6.28/6+t*2,r=155*(.7+Math.sin(7*t+i)*.3);
           pose(r*Math.sin(a),r*Math.cos(a),.3*Math.sin(t*19+i),k,()=>{box(-33,-27,66,54,s.color,ink,22);text('>_<',0,0,27,ink);});
         }
         break;
@@ -110,7 +110,7 @@ window.Effects=(()=>{
         pose(52,42,.16,ease((t-.3)*7),()=>{box(-137,-43,274,86,red,ink);text('ПЕРЕДЕЛАТЬ',0,1,39,ink);});
         break;
       case 'double':
-        for(const side of [-1,1])pose(side*112*ease((t-.15)*3),-10,side*.18,k,()=>{box(-78,-89,156,178,s.color,ink,18);text(meta.bonus?'◆':'+1',0,0,76,ink);});
+        for(const side of [-1,1])pose(side*112*ease((t-.15)*3),-10,side*.18,k,()=>{box(-78,-89,156,178,s.color,ink,18);text('×2',0,0,76,ink);});
         break;
     }
   }
@@ -131,11 +131,11 @@ window.Effects=(()=>{
       requestAnimationFrame(frame);
     });
   }
-  function challenge(id) {
+  function challenge(id,pair=[]) {
     return new Promise(resolve=>{
-      const bomb=id==='bomb',seconds=bomb?10:12;
+      const bomb=id==='bomb',duel=id==='duel',seconds=bomb?10:duel?5:12;
       const area=document.createElement('section');area.className='challenge';
-      const code=Array.from({length:6},()=>Roulette.pick(10)).join('');
+      const code=bomb?Array.from({length:6},()=>Roulette.pick(10)).join(''):'';
       area.innerHTML='<div class="challengeHead"><strong></strong><time></time></div><div class="zone"></div><button class="giveUp">Сдаться</button>';
       stage.append(area);
       const zone=area.querySelector('.zone'),head=area.querySelector('strong'),time=area.querySelector('time');
@@ -146,7 +146,20 @@ window.Effects=(()=>{
         done=true;area.remove();resolve(ok && performance.now()<deadline);
       }
       area.querySelector('.giveUp').onclick=()=>finish(false);
-      if(bomb){
+      let updateRace;
+      if(duel){
+        let score=0;
+        head.textContent='Дуэль · до 7';
+        const meter=document.createElement('div'),tap=document.createElement('button');
+        meter.className='duelRace';tap.className='duelTap';
+        tap.textContent='УДАР · 0 / 7';
+        updateRace=now=>{
+          const rival=Math.max(0,Math.floor(7*(1-(deadline-now)/5000)));
+          meter.textContent=(pair[0]||'Ты').slice(0,14)+' '+score+' : '+rival+' '+(pair[1]||'Бот').slice(0,14);
+        };
+        tap.onclick=()=>{tap.textContent='УДАР · '+(++score)+' / 7';if(score>=7)finish(true);};
+        zone.append(meter,tap);
+      }else if(bomb){
         head.textContent='Обезвредь бомбу';
         const sample=document.createElement('b'),input=document.createElement('input');
         sample.textContent=code;input.maxLength=6;input.inputMode='numeric';input.autocomplete='off';input.placeholder='••••••';
@@ -156,7 +169,7 @@ window.Effects=(()=>{
       }else{
         head.textContent='Поймай баги · 6';
         for(let i=0;i<6;i++) {
-          const bug=document.createElement('button');bug.className='bug';bug.textContent='>_<';
+          const bug=document.createElement('button');bug.className='bug';bug.dataset.phase=String(i);bug.textContent='>_<';
           bug.setAttribute('aria-label','Баг '+(i+1));bug.style.background=Roulette.sectors[i].color;
           bug.onclick=()=>{bug.remove();left--;head.textContent='Поймай баги · '+left;if(!left)finish(true);};zone.append(bug);
         }
@@ -165,14 +178,21 @@ window.Effects=(()=>{
         if(done)return;
         if(now>=deadline){finish(false);return;}
         time.textContent=((deadline-now)/1000).toFixed(1)+' c';
-        if(!bomb && now>nextMove){
+        if(duel)updateRace(now);
+        if(!bomb && !duel && now>nextMove){
           const order=Roulette.shuffle([0,1,2,3,4,5]);
           [...zone.children].forEach((el,i)=>{
             const pos=order[i];
             el.style.left='calc('+((pos%3+.5)*100/3)+'% - 21px)';
             el.style.top='calc('+((Math.floor(pos/3)+.5)*50)+'% - 17px)';
           });
-          nextMove=reduce.matches?Infinity:now+1050;
+          nextMove=reduce.matches?Infinity:now+1250;
+        }
+        if(!duel && !bomb && !reduce.matches){
+          [...zone.children].forEach(el=>{
+            const i=Number(el.dataset.phase);
+            el.style.transform='translate('+Math.sin(now/290+i*2)*Math.min(14,zone.clientWidth/28)+'px,'+Math.cos(now/340+i*3)*Math.min(11,zone.clientHeight/18)+'px)';
+          });
         }
         requestAnimationFrame(update);
       }

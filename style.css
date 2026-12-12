@@ -211,3 +211,12 @@ dialog:has(.funding) {width:min(662px,94vw)}
   #actions {gap:6px}
   #actions button {padding:9px 10px;font-size:13px}
 }
+.player {overflow:hidden;white-space:nowrap;min-width:0}
+#guard {color:var(--mint);letter-spacing:0}
+#body .song {padding:10px 0;overflow-wrap:anywhere}
+#body .info:empty {display:none}
+body.real #shell.armed #manage {color:var(--hot)}
+body.real #shell.armed #manage:before {content:'⚠ '}
+.duelTap {border-radius:14px;padding:12px;background:var(--mint);color:var(--ink);font:900 20px var(--bold);touch-action:manipulation}
+.duelRace {text-align:center;max-width:95%;overflow-wrap:anywhere;font:700 14px var(--mono);color:var(--ivory)}
+.zone:has(.duelTap){grid-template-rows:auto auto;gap:8px;align-content:center}

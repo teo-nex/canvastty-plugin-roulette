@@ -29,7 +29,7 @@ with sync_playwright() as pw:
         assert L('#effect').is_hidden()
         assert not errors, errors
     def play(name, how='#spin', challenge=None):
-        queue = [name] if name != 'double' else ['double','double','ko']
+        queue = [name]
         tab.evaluate('(ids)=>queue.push(...ids)', queue)
         if how == 'Space':
             tab.evaluate('()=>document.activeElement.blur()')
@@ -43,6 +43,9 @@ with sync_playwright() as pw:
             tab.wait_for_selector('.challenge')
             if name=='bomb':
                 tab.fill('.zone input',shown('.zone b'))
+            elif name=='duel':
+                for _ in range(7):
+                    click('.duelTap')
             else:
                 for _ in range(6):
                     L('.bug').first.click()
@@ -98,27 +101,33 @@ with sync_playwright() as pw:
     play('ko')
     assert shown('#total')=='3/10'
     play('clone')
-    assert shown('#total')=='5/10'
+    assert shown('#total')=='6/10'
     play('ten')
-    assert shown('#total')=='10/10'
-    play('clone')
     assert shown('#total')=='10/10'
     play('masks')
     assert len(set(L('#players .active').all_text_contents()))==10
-    play('duel')
-    assert L('#players .win').count()==1
+    play('duel',challenge='win')
+    assert shown('#guard') and L('#players .win').count()==1
     play('trash')
-    assert 'виртуальную' in shown('#message')
-    for name in ['bomb','bugs']:
+    assert 'Щит' in shown('#message')
+    play('trash')
+    assert 'виртуальной' in shown('#message')
+    for name in ['bomb','bugs','duel']:
         play(name,challenge='win')
         assert shown('#guard')
+        play('masks')
+        assert not shown('#guard')
         play(name,challenge='lose')
-        assert not shown('#guard') and shown('#total')=='10/10'
+    assert shown('#total')=='6/10'
     play('double')
-    assert not shown('#guard') and shown('#total')=='10/10'
+    assert '×2' in shown('#guard')
+    tab.wait_for_timeout(2400)
+    assert '×2' in shown('#guard')
+    play('ko')
+    assert not shown('#guard') and shown('#total')=='4/10'
     click('#history')
     rows=L('#body .row').all_text_contents()
-    assert len(rows)==17 and 'Бонус' in rows[0] and 'Бонус' in rows[1] and 'Бонус' not in rows[2]
+    assert len(rows)==21 and 'Нокаут' in rows[0] and 'Дубль' in rows[1]
     button('Очистить историю')
     click('#history')
     assert not L('#body .row').count()
@@ -143,5 +152,5 @@ with sync_playwright() as pw:
     button('Тест цели')
     wait_ready()
     assert shown('#guard')
-    print('History, bonus order, reset, DA settings & offline goal OK',flush=True)
+    print('History, double order, reset, DA settings & offline goal OK',flush=True)
     browser.close()

@@ -32,6 +32,30 @@
     if(!sound)return;
     try{audio??=new AudioContext();if(audio.state==='suspended')audio.resume().catch(()=>{});}catch{}
   }
+  let track=null,playing=null,trackRequest;
+  function stopSong(){
+    try{playing?.stop();}catch{}
+    playing=null;
+  }
+  async function jackpotMusic(){
+    if(!sound||!audio)return;
+    try{
+      if(!track){
+        // A private installation can carry a local clip without enabling native code.
+        let data=document.querySelector('meta[name="jackpot-audio"]')?.content;
+        if(!data && host?.service && (await host.request('host.getContext')).nativeCodeTrusted){
+          trackRequest??=rpc('music').finally(()=>{trackRequest=null;});
+          data=await trackRequest;
+        }
+        if(data)track=await audio.decodeAudioData(Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer);
+      }
+      if(!track||!sound)return;
+      stopSong();
+      const clip=playing=audio.createBufferSource(),gain=audio.createGain();
+      clip.buffer=track;gain.gain.value=.45;
+      clip.connect(gain);gain.connect(audio.destination);clip.start(0,0,Math.min(14,track.duration));
+    }catch{ $('sound').title='Не удалось включить трек. Проверь файл jackpot.mp3.'; }
+  }
   function note(f,h=.05,vol=.035,delay=0) {
     if(!sound || !audio || audio.state!=='running')return;
     const start=audio.currentTime+delay;
@@ -47,17 +71,17 @@
     $('shell').setAttribute('aria-busy',String(b));
   }
   function playerUI(action='') {
-    const {players,shield}=state();
+    const {players,shield,charges,boost}=state();
     $('players').replaceChildren();
-    $('total').textContent=players.length+'/10';
-    $('guard').textContent=shield?'◆ ЩИТ':'';
+    $('total').textContent=players.length+(players.length>10?' окон':'/10');
+    $('guard').textContent=[shield?'◆ ЩИТ'+(charges>1?' ×'+charges:''):'',boost?'ДАЛЕЕ ×2':''].filter(Boolean).join(' · ');
     for(let i=0;i<10;i++) {
-      const row=players[i], value=row?.label || row;
-      const won=action==='jackpot'||(action==='duel' && board.text?.endsWith('за '+value+'!') && mode==='arcade');
+      const row=players[i], value=i===9&&players.length>10?'+'+(players.length-9):row?.label || row;
+      const won=action==='jackpot'||(action==='duel' && board.duelWinner===value && mode==='arcade');
       const el=node('span',row?(won && mode==='arcade'?'♛':value):'·',$('players'),'player'+(row?' active':'')+(row && won?' win':''));
       el.style.setProperty('--tint',g.sectors[(i*3+2)%8].color);
       el.style.animationDelay=i*35+'ms';
-      if(row)el.title=row.title || 'Окно '+value;
+      if(row)el.title=i===9&&players.length>10?players.slice(9).map(v=>v.title||v).join(', '):row.title || 'Окно '+value;
     }
     $('manage').textContent=mode==='live'?'Окна':'Заново';
     $('flag').textContent=(mode==='live'?'ЖИВЬЁМ':'АРКАДА')+(shield?' ◆':'');
@@ -102,7 +126,7 @@
   }
   function help(pty=false,error) {
     open(pty?'Отдельный терминал':'Игровые терминалы',host?
-      'В CanvasTTY нажми ⌘, и открой «Настройки → Плагины → Нативный код расширений» и включи сервис «Колесо хаоса». Затем повтори попытку.':
+      'В CanvasTTY открой «Настройки → Плагины → Нативный код расширений» и включи сервис «Колесо хаоса». Затем повтори попытку.':
       'Сейчас открыта автономная аркада. Управление окнами доступно в плагине CanvasTTY 2.0.');
     if(pty)node('p','Вручную из папки плагина — node ./terminal.cjs (Node.js 20+).',$('body'));
     if(error)node('small',error.message,$('body'));
@@ -119,34 +143,36 @@
     try {live=await rpc('status');return true;}
     catch(e){help(pty,e);return false;}
   }
-  async function shuffleTerminals(players) {
-    const required=players.map(p=>p.key);
+  async function shuffleTerminals(required) {
     for(let i=0;i<16;i++){
       const {count}=await host.request('canvas.rouletteGrid',{required});
       if(count>=required.length && count>0)return count;
       await new Promise(resolve=>setTimeout(resolve,130));
     }
-    throw Error('Холст не успел получить все десять окон. Проверь состав терминалов.');
+    throw Error('Холст не успел получить все окна. Проверь состав терминалов.');
   }
-  async function playLive(actual){
-    if(actual==='ten' && !(await host.request('host.getContext')).rouletteGrid){
-      throw Error('Для общей сетки открой CanvasTTY Roulette.app. Обычная версия CanvasTTY 2.0 не поддерживает эту команду.');
+  async function playLive(actual,wins=[],pair=[],doubled=false){
+    const context=await host.request('host.getContext');
+    const grid=actual==='ten'||actual==='clone';
+    if(grid&&!g.plan(live,actual).blocked && (!context.rouletteGrid||
+       (!context.rouletteV2 && (actual==='clone'||live.boost||live.players.length>10)))){
+      throw Error('Для этой сетки нужна свежая сборка CanvasTTY Roulette.');
     }
-    live=await rpc('play',{action:actual});
-    if(actual==='ten'){
-      const count=await shuffleTerminals(live.players);
-      live.text='Все терминалы перемешаны и выровнены сеткой. Всего — '+count+'.';
+    live=await rpc('play',{action:actual,wins,pair,doubled,projectHost:!!context.rouletteV2,capacity:context.rouletteV2?g.capacity:16});
+    if(grid && live.required?.length){
+      const count=await shuffleTerminals(live.required);
+      live.text=(actual==='clone'?live.text+' ':'')+'Все терминалы перемешаны и выровнены сеткой. Всего — '+count+'.';
       return count;
     }
   }
-  async function gridNow(round){
-    if(lock||bonuses||mode!=='live'||$('dialog').open)return;
+  async function gridNow(round,id='ten',doubled=false){
+    if(lock||mode!=='live'||$('dialog').open)return;
     disable(true);
     let count=0,claimed=false;
     try{
       if(round){claimed=await rpc('grid.claim',{round});if(!claimed)return;}
-      count=await playLive('ten');
-      result('Спавн ×10',live.text,sector('ten').color,'ten');playerUI('ten');
+      count=await playLive(id,[],[],doubled);
+      result(sector(id).name,live.text,sector(id).color,id);playerUI(id);
     }catch(e){details(e);}
     finally{
       disable(false);
@@ -155,11 +181,11 @@
   }
   host?.service?.onEvent?.(({serviceId,event,data})=>{
     if(serviceId!=='arena'||event!=='grid'||!data?.round)return;
-    if(mode!=='live'||lock||bonuses||$('dialog').open){
+    if(mode!=='live'||lock||$('dialog').open){
       if(mode==='live')void rpc('grid.claim',data).then(ok=>ok&&rpc('grid.done',{round:data.round,count:0})).catch(()=>{});
       return;
     }
-    void gridNow(data.round);
+    void gridNow(data.round,data.action==='clone'?'clone':'ten',data.doubled);
   });
   function switchMode(next) {
     mode=next;
@@ -167,22 +193,40 @@
     document.body.classList.toggle('real',mode==='live');
     welcome();
   }
-  $('arcade').onclick=()=>switchMode('arcade');
+  function showProject(data){
+    $('shell').classList.toggle('armed',!!data?.name);
+    $('manage').title=data?.name?'Следующая Корзина — «'+data.name+'»':'';
+  }
+  $('arcade').onclick=async()=>{
+    if(mode==='live' && !lock){
+      disable(true);
+      try{
+        if((await host.request('host.getContext')).rouletteV2)await rpc('project.clear');
+      }catch(e){details(e);return;}
+      finally{disable(false);}
+    }
+    showProject(null);
+    switchMode('arcade');
+  };
   $('live').onclick=async()=>{
     if(stream.isDemo()){open('Тест цели','Сначала отключи тест в разделе «Донаты».');return;}
     if(mode==='live')return manage();
     open('Играть вживую','«Спавн ×10» доведёт число игровых окон до десяти и перемешает ВСЕ терминалы холста в сетке, включая рабочие окна и терминалы внутри областей. Отмена через «Инструменты → Отменить автосортировку».');
-    node('p','Только игровые окна могут вылететь, и только после подтверждения. Не запускай в них работу.',$('body'));
-    node('p','«Корзина» на Mac создаёт новый муляж проекта и сразу перемещает его в Корзину. Другие папки не участвуют.',$('body'));
+    node('p','Нокаут сразу закроет игровой терминал со всеми его процессами. Бомба закрывает два. Клоны создадут пустые одноимённые окна и перемешают весь холст. Не запускай работу в игровых окнах.',$('body'));
+    node('p','«Корзина» по умолчанию использует муляж. В меню «Окна» можно на один раз выбрать реальный проект. Донаты тоже запускают эффекты.',$('body'));
     action('Назад',close,'secondary');
     const go=action('Включить',async()=>{
       go.disabled=true;
-      if(await check()){close();switchMode('live');}
+      try{
+        if(!await check())return;
+        if((await host.request('host.getContext')).rouletteV2)showProject(await rpc('project.status'));
+        close();switchMode('live');
+      }catch(e){details(e);}
     },'danger');
   };
   $('pty').onclick=()=>{
     open('Отдельный терминал','Откроется терминал с цветной аркадой. Нужен Node.js 20 или новее.');
-    if(mode==='live')node('p','В этом терминале «Спавн ×10» перемешает ВСЕ терминалы холста. Оставь карточку в режиме «Терминалы». Остальные эффекты терминальной аркады остаются виртуальными.',$('body'));
+    if(mode==='live')node('p','В этом терминале «Спавн ×10» и «Клоны» перемешают ВСЕ терминалы холста. Оставь карточку в режиме «Терминалы». Остальные эффекты терминальной аркады остаются виртуальными.',$('body'));
     action('Назад',close,'secondary');
     const go=action('Открыть',async()=>{
       go.disabled=true;
@@ -193,18 +237,37 @@
       }catch(e){details(e);}
     });
   };
-  function confirmStop(t,fromDraw=false) {
-    open('Нокаут','Закрыть игровой терминал «'+t.title+'»? Запущенные в нём процессы остановятся. Подтверждение действует минуту.');
+  function confirmStop(t) {
+    open('Игровые окна','Закрыть игровой терминал «'+t.title+'»? Запущенные в нём процессы остановятся. Подтверждение действует минуту.');
     action('Пощадить',close,'secondary');
     const go=action('Закрыть терминал',async()=>{
       go.disabled=true;
       try{
         live=await rpc('confirm',{ticket:t.ticket});playerUI();
         $('message').textContent=live.text;
-        if(fromDraw && history.length){history[0].text=history[0].text.replace('Нокаут отменён. Все в игре.',live.text);save();}
         close();
       }catch(e){details(e);}
     },'danger');
+  }
+  async function projectMenu(){
+    open('Корзина','При выпадении «Корзины» без щита выбранная папка уйдёт в Корзину без второго вопроса, в том числе по донату. После срабатывания, через час или при переходе в аркаду вернётся муляж.');
+    const info=node('p','Проверяю…',$('body'),'info');
+    const active=()=>$('dialog').open && $('body').contains(info);
+    async function update(op) {
+      try{
+        const data=await rpc('project.'+op);
+        showProject(data);
+        if(!active())return;
+        info.textContent=data.choosing?'Выбери папку в системном окне.':data.message||(data.name?'В игре — '+data.name:'В игре — муляж');
+        pick.disabled=!!data.choosing;
+        clear.hidden=!data.name&&!data.choosing;
+        if(data.choosing)setTimeout(()=>{if(active())void update('status');},500);
+      }catch(e){if(active())details(e);}
+    }
+    action('Назад',manage,'secondary');
+    const clear=action('Вернуть муляж',()=>update('clear'));
+    const pick=action('Выбрать проект…',()=>{pick.disabled=true;void update('choose');},'danger');
+    await update('status');
   }
   async function manage() {
     if(mode==='arcade'){
@@ -216,6 +279,11 @@
     playerUI();
     open('Игровые окна',live.players.length?'Выбери игровое окно, чтобы завершить его с подтверждением.':'Пока никого. Крути колесо!');
     action('Спавн ×10 + сетка',()=>{close();void gridNow();},'danger');
+    if((await host.request('host.getContext')).rouletteV2 && $('dialog').open && $('modalName').textContent==='Игровые окна'){
+      action('Корзина…',projectMenu,'secondary');
+      const info=node('p','',$('body'),'info');
+      void rpc('project.status').then(r=>{showProject(r);info.textContent=r.name?'В игре папка «'+r.name+'»':'Корзина · муляж';}).catch(()=>{});
+    }
     for(const player of live.players){
       const row=node('div','',$('body'),'row');
       node('span',player.title+' · '+player.label,row);
@@ -239,6 +307,17 @@
       demo.setAttribute('aria-label',demo.title);demo.onclick=()=>{close();void spin('Просмотр',s);};
       check.onchange=()=>{apply.disabled=checks.filter(c=>c.checked).length<2;};
     }
+    const song=node('label','Музыка джекпота · выбрать на эту игру',$('body'),'song');
+    const file=node('input','',song);file.type='file';file.accept='audio/*';
+    file.onchange=async()=>{
+      const f=file.files[0];if(!f)return;
+      try{
+        if(f.size>20*1024*1024)throw Error('Слишком большой файл');
+        const context=audio??=new AudioContext();
+        track=await context.decodeAudioData(await f.arrayBuffer());
+        song.firstChild.textContent='Джекпот · '+f.name;
+      }catch{song.firstChild.textContent='Выбери аудиофайл до 20 МБ';}
+    };
     action('Адский',()=>{
       const nasty=['ko','ten','trash','bomb','bugs','boss','double'];
       checks.forEach((c,i)=>c.checked=nasty.includes(g.sectors[i].id));apply.disabled=false;
@@ -261,7 +340,7 @@
     }
     if(history.length)action('Очистить историю',()=>{history=[];status();save();close();},'secondary');
   };
-  $('sound').onclick=()=>{sound=!sound;soundUI();prepareSound();note(740,.2);save();};
+  $('sound').onclick=()=>{sound=!sound;if(!sound)stopSong();soundUI();prepareSound();note(740,.2);save();};
 
   function rotate(index) {
     const start=angle, end=g.landing(start,index,entries.length);
@@ -284,7 +363,7 @@
       requestAnimationFrame(frame);
     });
   }
-  let bonuses=0, nextBonus=0, dareTimer;
+  let dareTimer;
   function dare(text){
     clearInterval(dareTimer);
     const until=Date.now()+90000;
@@ -298,7 +377,6 @@
   }
   async function spin(reason='Ручной',preview=null) {
     if(lock||$('dialog').open)return;
-    const bonus=reason==='Бонус';
     disable(true);prepareSound();
     $('round').textContent=reason==='Ручной'?'РАУНД '+num(round+1):reason.toUpperCase();
     result('Крутим…',preview?'Предпросмотр без последствий.':reason==='Донат'?'Цель достигнута! Чат крутит колесо.':'Ставки сделаны. Пальцы скрещены.','','spin');
@@ -314,64 +392,57 @@
       result(s.name,preview?'Предпросмотр · '+s.rule:'Сектор выбран!',s.color,s.id);
       if(!simple.matches && happy)art.burst(s.color,s.id==='jackpot');
       (happy?[440,554,659,880]:[330,247,165]).forEach((f,i)=>note(f,.32,.068,.09*i));
-      const blocked=s.id==='ko' && state().shield;
-      await Effects.show(s,{blocked,bonus});
+      if(s.id==='jackpot')void jackpotMusic();
+      if(mode==='live'&&!preview)live=await rpc('status');
+      const plan=g.plan(state(),s.id);
+      if(!preview&&plan.times===2)$('round').textContent='ЭФФЕКТ ×2';
+      await Effects.show(s,{blocked:!preview&&plan.blocked});
       if(preview){result(s.name,'Предпросмотр · '+s.rule,s.color,s.id);return;}
-      let actual=s.id,text='',target,prefix='';
-      if(s.id==='bugs'||s.id==='bomb'){
-        result(s.name,s.id==='bugs'?'Лови жуков прямо на колесе!':'Набери шесть цифр на экране.',s.color,s.id);
-        const won=await Effects.challenge(s.id);
-        actual=won?'shield':'ko';
-        prefix=won?'Успел! ':'Время вышло! ';
-        await Effects.show(sector(actual),{blocked:!won && state().shield});
-      }
-      if(s.id==='boss'){
-        text=g.dares[g.pick(g.dares.length)];
-        dare(text);
-      }else if(s.id==='double' && !bonus) {
-        bonuses=2;text='Чат требует продолжения. Два бонусных вращения!';
-      }else{
-        if(s.id==='double')actual='shield';
-        if(mode==='live') {
-          try {
-            await playLive(actual);
-            target=live.target;text=target?'Нокаут отменён. Все в игре.':live.text;
-          }catch(e){
-            text=actual==='ten'?'Сетка не подтверждена. Проверь холст.':'Не удалось завершить действие. Проверь игровые окна.';
-            try{live=await rpc('status');}catch{}
-            details(e);
-          }
-        } else {
-          board=g.play(board,actual);text=board.text;
+      if(plan.blocked)await Effects.show(sector('shield'));
+      const wins=[],pair=[];
+      if(!plan.blocked && g.challenges.includes(s.id)){
+        if(s.id==='duel'){
+          if(mode==='live')live=await rpc('duel');
+          else if(board.players.length<2) board.players.push(...(board.players.length?['Соперник']:['Игрок','Бот']));
+          pair.push(...g.shuffle(state().players).slice(0,2));
+        }
+        for(let i=0;i<plan.times;i++){
+          result(s.name,(plan.times>1?(i+1)+'/2 · ':'')+({bugs:'Лови жуков прямо на колесе!',bomb:'Набери шесть цифр на экране.',duel:'Нажми 7 раз быстрее соперника!'})[s.id],s.color,s.id);
+          const won=await Effects.challenge(s.id,pair.map(p=>p.title||p));
+          wins.push(won);
+          await Effects.show(sector(won||(!won&&wins[0]&&i>0)?'shield':'ko'));
         }
       }
-      text=prefix+text;
+      if(mode==='live') {
+        try{await playLive(s.id,wins,pair.map(p=>p.key));}
+        finally{
+          if(s.id==='trash' && $('shell').classList.contains('armed')){
+            await rpc('project.status').then(showProject).catch(()=>{});
+          }
+        }
+      }else{
+        board=g.play(board,s.id,wins,pair);
+        if(s.id==='duel'&&wins.length)board.duelWinner=pair[wins.at(-1)?0:1];
+      }
+      const outcome=state();
+      if(s.id==='boss'&&!outcome.blocked)dare(outcome.text);
+      const text=(outcome.times===2?'×2 · ':'')+outcome.text;
       round++;
       history.unshift({id:s.id,round,text,real:mode==='live',reason});history.length=Math.min(30,history.length);
-      result(s.name,text,s.color,s.id);playerUI(actual);save();
-      if(target)confirmStop(target,true);
+      result(s.name,text,s.color,outcome.blocked?'shield':s.id);playerUI(outcome.blocked?'shield':s.id);save();
     }catch(e){
       result('Пауза','Не удалось доиграть раунд.');details(e);
     }finally{
       if(entries!==active){entries=active;angle=0;art.prepare(entries);art.paint(angle);}
       disable(false);status();
-      nextBonus=performance.now()+1650;
-      if(bonuses){
-        $('round').textContent='БОНУС ×'+bonuses;
-        for(const id of ['spin','hub','arcade','live','donate','settings','manage','pty'])$(id).disabled=true;
-      }
     }
   }
-  setInterval(()=>{
-    if(!bonuses || document.hidden || lock || $('dialog').open || performance.now()<nextBonus)return;
-    bonuses--;void spin('Бонус');
-  },240);
-  const stream=window.Stream({host,rpc,open,close,action,node,help,mode:()=>mode,busy:()=>lock||bonuses>0||$('dialog').open,spin,reserve:disable});
-  for(const id of ['wheel','hub','spin'])$(id).onclick=()=>{if(!bonuses)void spin();};
+  const stream=window.Stream({host,rpc,open,close,action,node,help,mode:()=>mode,busy:()=>lock||$('dialog').open,spin,reserve:disable});
+  for(const id of ['wheel','hub','spin'])$(id).onclick=()=>{void spin();};
   document.addEventListener('keydown',e=>{
     if(e.code!=='Space'||e.metaKey||e.altKey||e.ctrlKey||$('dialog').open)return;
     if(e.target.closest('button') && !['spin','hub'].includes(e.target.id))return;
-    e.preventDefault();if(!e.repeat && !bonuses)void spin();
+    e.preventDefault();if(!e.repeat)void spin();
   });
   async function init() {
     art.prepare(entries);art.paint(angle);welcome();status();soundUI();

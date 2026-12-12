@@ -56,7 +56,7 @@ function render(width,height,angle,board,round,winner,busy,ui={}) {
   const line=ui.text||board.text||'Аркада • все окна виртуальные';
   str+=center(height-4,title,winner?.color||gold);
   str+=center(height-3,line.length>=width?line.slice(0,width-2)+'…':line);
-  str+=center(height-2,('Окна '+board.players.length+'/10  '+(board.shield?'◆ Щит  ':'')+board.players.join(' ')).slice(0,width-1),'#79dfbd');
+  str+=center(height-2,('Окна '+board.players.length+'  '+(board.boost?'×2 ':'')+(board.shield?'◆ Щит '+board.charges+'  ':'')+board.players.join(' ')).slice(0,width-1),'#79dfbd');
   str+=center(height-1,(ui.note||'').slice(0,width-1),gold);
   str+=center(height,(ui.help||(width<58?'Пробел  D донаты  R сброс  Q':'Пробел — крутить   D — донаты   R — сброс   Q — выход')).slice(0,width-1));
   return str;
@@ -67,25 +67,26 @@ if(require.main===module) {
     console.error('Открой игру в интерактивном терминале.');
     process.exitCode=1;
   } else {
-    let board=g.fresh(), angle=0, round=0, winner, timer, task, bonuses=0, bonusTimer;
+    let board=g.fresh(), angle=0, round=0, winner, timer, task, player;
     let dare, form, stream, source='', notice='', checking=false;
     let grid,waiting=false;
     const linkPath=process.argv[2]==='--grid'?process.argv[3]:'';
-    if(/^\/tmp\/ct-wheel-[a-zA-Z0-9]{6}\/grid\.sock$/.test(linkPath)){
-      grid=require('node:net').createConnection(linkPath);
+    const pipe=/^ctwheel-[a-f0-9]{32}$/.test(linkPath) && process.platform==='win32';
+    if(pipe||/^\/tmp\/ct-wheel-[a-zA-Z0-9]{6}\/grid\.sock$/.test(linkPath)){
+      grid=require('node:net').createConnection(pipe?'\\\\.\\pipe\\'+linkPath:linkPath);
       grid.setEncoding('utf8');
-      grid.on('connect',()=>{notice='Спавн ×10 перемешает ВСЕ терминалы холста';draw();});
+      grid.on('connect',()=>{notice='Клоны и спавн перемешают ВСЕ терминалы холста';draw();});
       grid.on('data',line=>{
         if(!waiting)return;
         waiting=false;
         const count=Number(line.trim());
-        board.text=count>=10?'Перемешаны все терминалы · '+count:'Сетка не применена. Открой карточку → Терминалы.';
-        bonus();draw();
+        board.text=count>0?'Перемешаны все терминалы · '+count:'Сетка не применена. Открой карточку → Терминалы.';
+        draw();
       });
       grid.on('error',()=>grid?.destroy());
       grid.on('close',()=>{
         grid=null;notice='Нет связи с карточкой. Виртуальная аркада.';
-        if(waiting){waiting=false;bonus();}
+        if(waiting){waiting=false;}
         draw();
       });
     }
@@ -102,11 +103,11 @@ if(require.main===module) {
       const ui={note:notice || (stream?textOf(stream):'')};
       if(dare && remaining(dare.end))ui.note=remaining(dare.end)+' c · '+dare.text.replace('90 секунд ','');
       if(timer&&source)ui.title=source+' · КРУТИМ…';
-      if(bonusTimer)ui.note='Бонусные вращения ×'+bonuses;
+
       if(task){
-        ui.title=(task.bomb?'БОМБА':'БАГИ')+' · '+remaining(task.end)+' с';
-        ui.text=task.bomb?'Код '+task.code+' → '+task.typed.padEnd(6,'_'):'Багов '+task.code.length+' · нажми '+task.code[0]+'!';
-        ui.help='Цифры  X сдаться  R сброс  Q';
+        ui.title=(task.duel?'ДУЭЛЬ':task.bomb?'БОМБА':'БАГИ')+' · '+remaining(task.end)+' с';
+        ui.text=task.duel?'Нажимай пробел! '+task.taps+' / 7  ·  '+task.pair.join(' vs '):task.bomb?'Код '+task.code+' → '+task.typed.padEnd(6,'_'):'Багов '+task.code.length+' · нажми '+task.code[0]+'!';
+        ui.help=(task.duel?'Пробел':'Цифры')+'  X сдаться  R сброс  Q';
       }
       if(form){
         ui.title='DonationAlerts';
@@ -116,35 +117,42 @@ if(require.main===module) {
       }
       output.write(render(output.columns,output.rows,angle,board,round,winner,!!timer,ui));
     }
-    const blocked=()=>waiting||timer||task||form||bonusTimer;
-    function bonus(){
-      if(bonuses)bonusTimer=setTimeout(()=>{bonusTimer=null;bonuses--;spin('Бонус');},1500);
+    const blocked=()=>waiting||timer||task||form;
+    function music(){
+      const path=require('node:path').join(require('node:os').homedir(),'.canvas-roulette','jackpot.mp3');
+      if(!require('node:fs').existsSync(path))return;
+      player?.kill();
+      const mac=process.platform==='darwin';
+      player=require('node:child_process').spawn(mac?'/usr/bin/afplay':'ffplay',mac?['-t','14',path]:['-nodisp','-autoexit','-loglevel','quiet','-t','14',path],{stdio:'ignore',windowsHide:true});
+      player.on('error',()=>{notice='Нужен ffplay для музыки.';});
+    }
+    function challenge(id,wins=[],pair=[]){
+      const duel=id==='duel',bomb=id==='bomb';
+      task={id,duel,bomb,pair,taps:0,wins,code:Array.from({length:6},()=>g.pick(10)).join(''),typed:'',end:performance.now()+(duel?5000:bomb?10000:12000)};
     }
     function finish(ok){
       if(!task)return;
-      ok=ok&&performance.now()<task.end;
+      const {id,wins,pair,end}=task;
+      wins.push(!!ok&&performance.now()<end);
       task=null;
-      board=g.play(board,ok?'shield':'ko');
-      board.text=(ok?'Успел! ':'Провал! ')+board.text;
-      bonus();draw();
+      if(wins.length<g.plan(board,id).times)challenge(id,wins,pair);
+      else board=g.play(board,id,wins,pair);
+      draw();
     }
     function outcome(id){
-      if(id==='ten'&&grid){
-        waiting=true;board=g.play(board,id);board.text='Собираем все терминалы в сетку…';
-        grid.write('G');return;
+      const rule=g.plan(board,id);
+      if(g.challenges.includes(id)&&!rule.blocked){
+        if(id==='duel' && board.players.length<2)board.players.push(...(board.players.length?['Соперник']:['Игрок','Бот']));
+        challenge(id,[],g.shuffle(board.players).slice(0,2));return;
       }
-      if(id==='bomb'||id==='bugs'){
-        const bomb=id==='bomb';
-        task={bomb,code:Array.from({length:6},()=>g.pick(10)).join(''),typed:'',end:performance.now()+(bomb?10000:12000)};
-        return;
+      board=g.play(board,id);
+      if(rule.blocked)return;
+      if((id==='ten'||id==='clone')&&grid){
+        waiting=true;board.text='Собираем все терминалы в сетку…';
+        grid.write(id==='ten'?(rule.times===2?'H':'G'):(rule.times===2?'K':'C'));return;
       }
-      if(id==='double'&&source!=='Бонус'){
-        bonuses=2;board.text='Чат требует продолжения!';
-      }else{
-        board=g.play(board,id==='double'?'shield':id);
-        if(id==='boss')dare={end:performance.now()+90000,text:board.text};
-      }
-      bonus();
+      if(id==='jackpot')music();
+      if(id==='boss')dare={end:performance.now()+90000,text:board.text};
     }
     function spin(reason='') {
       if(blocked())return;
@@ -168,7 +176,8 @@ if(require.main===module) {
         const reply=await da('da.oauth',{mode:'goal',client:current.client,goal:current.value});
         if(current!==form)return;
         stream=reply;
-        require('node:child_process').execFile('/usr/bin/open',[reply.url],error=>{
+        const opener=process.platform==='darwin'?'/usr/bin/open':process.platform==='win32'?'rundll32.exe':'xdg-open';
+        require('node:child_process').execFile(opener,process.platform==='win32'?['url.dll,FileProtocolHandler',reply.url]:[reply.url],error=>{
           if(error && stream && stream.phase==='auth'){void da('da.off');stream=null;notice='Браузер не открылся.';draw();}
         });
         form=null;
@@ -191,7 +200,7 @@ if(require.main===module) {
       }finally{checking=false;}
     },400);
     const exit=()=>process.exit(0);
-    process.once('exit',()=>{input.setRawMode(false);output.write(clear+esc+'?25h'+esc+'?1049l');});
+    process.once('exit',()=>{player?.kill();input.setRawMode(false);output.write(clear+esc+'?25h'+esc+'?1049l');});
     for(const sig of ['SIGINT','SIGTERM','SIGHUP'])process.once(sig,exit);
     input.setRawMode(true);input.setEncoding('utf8');
     input.on('data',key=>{
@@ -214,7 +223,9 @@ if(require.main===module) {
       if(task&&!reset){
         if(['x','X','ч','Ч'].includes(key)){finish(false);return;}
         for(const c of key){
-          if(task.bomb){
+          if(task.duel){
+            if(c===' '&&++task.taps===7){finish(true);return;}
+          }else if(task.bomb){
             if(c==='\x7f'||c==='\b')task.typed=task.typed.slice(0,-1);
             if(/\d/.test(c))task.typed=(task.typed+c).slice(-6);
             if(task.typed===task.code){finish(true);return;}
@@ -228,13 +239,13 @@ if(require.main===module) {
       if(!blocked()&&['d','D','в','В'].includes(key)){
         notice='';
         if(stream){void da('da.off');stream=null;notice='DonationAlerts отключён';}
-        else if(!globalThis.WebSocket||process.platform!=='darwin')notice='Для входа нужен Mac и Node.js 22.4+';
+        else if(!globalThis.WebSocket)notice='Для входа нужен Node.js 22.4+';
         else form={step:0,value:''};
         draw();return;
       }
       if(key===' '||enter)spin();
       if(!waiting&&!timer&&reset){
-        clearTimeout(bonusTimer);task=bonusTimer=dare=winner=null;bonuses=round=angle=0;
+        player?.kill();task=dare=winner=null;round=angle=0;
         board=g.fresh();notice='';draw();
       }
     });

@@ -12,3 +12,8 @@ __pycache__/
 roulette-profile/
 Играть в CanvasTTY.command
 Установить в основной профиль.command
+*.mp3
+*.webm
+*.wav
+*.ogg
+*.m4a

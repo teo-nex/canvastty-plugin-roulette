@@ -1,0 +1,40 @@
+name: Roulette
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Game, terminal bridge and mock DonationAlerts
+        run: node --test tests/game.test.cjs tests/donations.test.cjs
+      - uses: actions/checkout@v4
+        with:
+          repository: howdeploy/CanvasTTY
+          ref: e00763292459d39bab3f8ba94404e039635df845
+          path: base
+          persist-credentials: false
+          sparse-checkout: |
+            src/main/services
+            src/renderer/src/features/plugins
+            src/renderer/src/features/workspace
+      - name: Apply host patch and test grid and temporary folders
+        shell: bash
+        run: |
+          cd base
+          git apply --check ../host/roulette-grid.patch
+          git apply ../host/roulette-grid.patch
+          mkdir -p tests
+          cp ../host/roulette-*.test.mjs tests/
+          node --experimental-strip-types --test tests/roulette-grid.test.mjs tests/roulette-project.test.mjs

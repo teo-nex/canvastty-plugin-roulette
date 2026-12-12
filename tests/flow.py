@@ -11,7 +11,7 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as work:
     for name in ['index.html','game.js','style.css','effects.js','stream.js','art.js','app.js']:
         shutil.copy(base/name,loc/name)
     app=loc/'app.js'
-    app.write_text(app.read_text().replace('  init();',"""  window.fixture={spin,board:()=>board,round:()=>round,history:()=>history,bonuses:()=>bonuses};
+    app.write_text(app.read_text().replace('  init();',"""  window.fixture={spin,board:()=>board,round:()=>round,history:()=>history,boost:()=>board.boost};
   init();"""))
     browser=pw.chromium.launch(headless=True,executable_path=str(binary) if binary else None)
     tab=browser.new_page(viewport={'width':864,'height':536},reduced_motion='reduce')
@@ -32,36 +32,28 @@ with sync_playwright() as pw, tempfile.TemporaryDirectory() as work:
            return r.bottom<=innerHeight && r.left>=0 && r.right<=innerWidth;}""")
     tab.set_viewport_size(dict(width=864,height=536))
     tab.evaluate("()=>fire('cancel')")
-    for game in ['bomb','bugs']:
+    for game in ['bomb','bugs','duel']:
         tab.evaluate("id=>play(id)",game)
         tab.wait_for_selector('.challenge')
-        if game=='bomb':
-            tab.evaluate("""()=>{const el=document.querySelector('.zone input');el.value=document.querySelector('.zone b').textContent;el.dispatchEvent(new Event('input'));}""")
-        else:
-            tab.evaluate("()=>document.querySelectorAll('.bug').forEach(b=>b.click())")
+        count=tab.evaluate('()=>fixture.board().players.length')
+        if game!='bomb':tab.click('.giveUp')
         tab.evaluate('()=>pending')
-        assert tab.evaluate('()=>fixture.board().shield && fixture.board().players.length===4')
-        tab.evaluate("id=>play(id)",game)
-        tab.wait_for_selector('.challenge')
-        if game=='bugs': tab.evaluate("()=>document.querySelector('.giveUp').click()")
-        tab.evaluate('()=>pending')
-        assert tab.evaluate('()=>!fixture.board().shield && fixture.board().players.length===4')
-        print(game, 'win and loss OK, shield consumed',flush=True)
-    tab.evaluate("()=>play('bugs')")
-    tab.wait_for_selector('.challenge')
-    tab.evaluate("()=>document.querySelector('.giveUp').click()")
-    tab.evaluate('()=>pending')
-    assert tab.evaluate('()=>fixture.board().players.length===3')
+        assert tab.evaluate('()=>fixture.board().players.length') == count-(2 if game=='bomb' else 1)
+        print(game,'loss OK',flush=True)
     tab.evaluate("()=>play('boss')")
     tab.evaluate('()=>pending')
-    assert tab.evaluate("""()=>!document.querySelector('#dare').hidden && document.querySelector('#dare').textContent.startsWith('90')""")
-    print('loss without shield OK, 90s challenge visible',flush=True)
+    assert tab.evaluate("()=>!document.querySelector('#dare').hidden")
     tab.evaluate("()=>play('double')")
     tab.evaluate('()=>pending')
-    assert tab.evaluate('()=>fixture.bonuses()===2 && document.getElementById("spin").disabled')
-    tab.wait_for_function('()=>fixture.round()===9 && !document.getElementById("spin").disabled',timeout=9000)
-    assert tab.evaluate('()=>fixture.bonuses()===0 && fixture.board().shield')
-    print('two bonus rounds, nested double awards shield OK',flush=True)
+    assert tab.evaluate('()=>fixture.boost() && !document.getElementById("spin").disabled')
+    tab.evaluate("()=>play('bomb')")
+    for _ in range(2):
+        tab.wait_for_selector('.challenge')
+        tab.fill('.zone input',tab.locator('.zone b').text_content())
+        tab.wait_for_selector('.challenge',state='detached')
+    tab.evaluate('()=>pending')
+    assert tab.evaluate('()=>fixture.board().charges===2 && !fixture.boost()')
+    print('Two challenges, two shield charges, no automatic bonus spins OK',flush=True)
     tab.evaluate("""()=>{fire('settings');document.querySelector('#actions .danger').click();
     document.querySelector('#actions button:last-child').click();}""")
     assert tab.evaluate('()=>document.querySelectorAll("#body input:checked").length===7')
