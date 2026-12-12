@@ -26,7 +26,7 @@
    const appBundle = dirname(dirname(dirname(process.execPath)));
    // Outside electron-builder's mac-arm64 output: rebuilding must preserve media/timers.
 @@ -267,6 +273,17 @@
-
+ 
  const hasSingleInstanceLock = app.requestSingleInstanceLock();
  if (!hasSingleInstanceLock) app.quit();
 +if (isRoulette && hasSingleInstanceLock) {
@@ -40,7 +40,7 @@
 +    }
 +  }
 +}
-
+ 
  /**
   * Creates the shell window. Nothing is loaded into it here: startApplication loads
 @@ -461,6 +478,22 @@
@@ -93,7 +93,7 @@
    });
    // Base protection runs first; then trusted plugin decision services (EP-5).
 @@ -756,6 +797,7 @@
-
+ 
    // Plugin services see card events and control only the cards they start (EP-4).
    const sessionsForPlugins = new PluginSessions({
 +    rouletteTrusted: wheelTrusted,
@@ -152,7 +152,7 @@
 @@ -94,8 +98,12 @@
    servedPlugin.current = plugin.manifest.id;
    replies.showing(plugin.manifest.id, entryUrl);
-
+ 
 +  const rouletteGrid = Boolean(onRouletteGrid);
    const context = useMemo(() => ({
      apiVersion: 1,
@@ -168,7 +168,7 @@
      appearance: { locale, palette }
 -  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest]);
 +  }), [contribution.id, contribution.kind, contribution.title, locale, palette, plugin.manifest, plugin.nativeCodeTrusted, rouletteGrid]);
-
+ 
    useEffect(() => {
      const receive = (event: MessageEvent): void => {
 @@ -174,7 +182,9 @@
@@ -188,7 +188,7 @@
      return () => window.removeEventListener("message", receive);
 -  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onMascotDrag, plugin, replies, sessions]);
 +  }, [canvasInstanceId, captureCanvasWheelOverWidgets, context, desktopRequest, limits, locale, onCanvasWheel, onError, onFocus, onHoverChange, onOpenLauncher, onRouletteGrid, onRouletteSettings, onMascotDrag, plugin, replies, sessions]);
-
+ 
    useEffect(() => {
      postToFrame(frame.current, { source: "canvastty-host", type: "context", value: context });
 @@ -263,7 +273,9 @@
@@ -238,7 +238,7 @@
 @@ -972,6 +972,58 @@
      return { width: bounds?.width ?? 1360, height: bounds?.height ?? 820 };
    }, []);
-
+ 
 +  const peekTimer = useRef<number | undefined>(undefined);
 +  useEffect(() => () => window.clearTimeout(peekTimer.current), []);
 +  const rouletteGrid = useCallback(async (required: readonly string[]): Promise<number> => {
@@ -348,7 +348,7 @@
 -  return arrangeWith(items, mode, options.avoid ?? [], options.snapToGrid === true, nearSquare);
 +  return arrangeWith(items, mode, options.avoid ?? [], options.snapToGrid === true, nearSquare, options.shuffleGrid);
  }
-
+ 
  function arrangeWith(
 @@ -192,11 +194,14 @@
    mode: CanvasAutoSortMode,
@@ -382,20 +382,20 @@
 +  }
 +  return ordered;
  }
-
+ 
  function arrangeAt(items: readonly CanvasAutoSortItem[], mode: CanvasAutoSortMode, step: Step, columns: Columns): Map<string, SessionBounds> {
 --- a/src/main/services/PluginSessions.ts
 +++ b/src/main/services/PluginSessions.ts
 @@ -68,6 +68,7 @@
  }
-
+ 
  export interface PluginSessionsDependencies {
 +  rouletteTrusted?(id:string):boolean;
    terminals: TerminalPort;
    /** Sends a notification to a running service; false when it is not running. */
    notify(pluginId: string, serviceId: string, method: "canvastty.sessions.event", params: PluginSessionEvent): boolean;
 @@ -237,7 +238,8 @@
-
+ 
    private create(pluginId: string, values: Record<string, unknown>): { sessionId: string } {
      const owned = this.deps.terminals.listMetadata().filter((metadata) => this.owner(metadata.id) === pluginId).length;
 -    if (owned >= MAX_OWNED_PER_PLUGIN) throw new Error(`A plugin can run at most ${MAX_OWNED_PER_PLUGIN} cards of its own.`);

@@ -1,0 +1,2 @@
+# Preserve unified-diff context lines and LF endings on Windows.
+host/*.patch text eol=lf whitespace=-blank-at-eol,-blank-at-eof
