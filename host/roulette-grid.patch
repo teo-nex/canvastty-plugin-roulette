@@ -50,7 +50,7 @@
 +  const wheelId="io.github.teo-nex.canvas-roulette";
 +  const wheelTrusted=(id:string)=>isRoulette && id===wheelId && !!pluginManager?.list().some(p=>
 +    p.manifest.id===id && p.enabled && p.nativeCodeTrusted && ["https://github.com/__local__/canvas-roulette.git",
-+      "https://github.com/teo-nex/canvas-roulette.git"].includes(p.sourceUrl));
++      "https://github.com/teo-nex/canvastty-plugin-roulette.git", "https://github.com/teo-nex/canvas-roulette.git"].includes(p.sourceUrl));
 +  const project=rouletteProject({
 +    protectedPaths:[app.getPath("home"),app.getPath("downloads"),app.getPath("documents"),app.getPath("desktop"),
 +      app.getPath("userData"),app.getPath("appData"),app.getPath("temp"),app.getPath("exe")],
@@ -300,7 +300,7 @@
                  onDispose={onDisposePluginCanvas}
 +                onRouletteSettings={() => onOpenSettings({ section: "plugins", label: "pluginNativeCode" })}
 +                onRouletteGrid={instance.pluginId === "io.github.teo-nex.canvas-roulette" && instance.contributionId === "wheel"
-+                  && ["https://github.com/__local__/canvas-roulette.git", "https://github.com/teo-nex/canvas-roulette.git"].includes(plugin.sourceUrl)
++                  && ["https://github.com/__local__/canvas-roulette.git", "https://github.com/teo-nex/canvastty-plugin-roulette.git", "https://github.com/teo-nex/canvas-roulette.git"].includes(plugin.sourceUrl)
 +                  ? rouletteGrid : undefined}
                  onOpenLauncher={(provider) => launchAt(provider)}
                  onError={onPluginError}

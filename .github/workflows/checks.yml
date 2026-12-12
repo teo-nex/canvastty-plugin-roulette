@@ -1,5 +1,5 @@
 name: Roulette
-on: [push, pull_request]
+on: [push, pull_request, workflow_dispatch]
 permissions:
   contents: read
 jobs:
@@ -26,9 +26,14 @@ jobs:
           path: base
           persist-credentials: false
           sparse-checkout: |
+            src/agent-runtime
+            src/shared
             src/main/services
             src/renderer/src/features/plugins
             src/renderer/src/features/workspace
+      - name: Discover and install from the public CanvasTTY showcase
+        if: github.event_name == 'workflow_dispatch' && runner.os == 'Linux'
+        run: node --experimental-strip-types tests/showcase.mjs
       - name: Apply host patch and test grid and temporary folders
         shell: bash
         run: |
